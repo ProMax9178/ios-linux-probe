@@ -1,0 +1,61 @@
+name: linux-ios-probe
+on: workflow_dispatch
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install clang + lld
+        run: |
+          set -e
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld llvm zip
+          clang --version | head -3
+          ls -l /usr/bin/ld64.lld /usr/bin/ld.lld 2>/dev/null || true
+          ld64.lld --version || true
+
+      - name: Fetch iOS SDK 16.5 (sparse)
+        run: |
+          set -e
+          git clone --filter=blob:none --sparse --depth 1 https://github.com/theos/sdks.git sdk-repo
+          cd sdk-repo
+          git sparse-checkout set iPhoneOS16.5.sdk
+          du -sh iPhoneOS16.5.sdk
+          ls iPhoneOS16.5.sdk | head
+          test -d iPhoneOS16.5.sdk/System/Library/Frameworks/UIKit.framework && echo "UIKit OK"
+
+      - name: Compile
+        run: |
+          set -e
+          SDK="$PWD/sdk-repo/iPhoneOS16.5.sdk"
+          clang -target arm64-apple-ios14.0 -isysroot "$SDK" \
+                -fobjc-arc -O2 -Wall -c app/main.m -o main.o
+          file main.o
+          clang -target arm64-apple-ios14.0 -isysroot "$SDK" \
+                -fuse-ld=lld main.o -o HelloLinux \
+                -framework UIKit -framework Foundation
+          echo "=== result ==="
+          file HelloLinux
+          llvm-objdump --macho --dylibs-used HelloLinux || true
+          llvm-objdump --macho --platform HelloLinux 2>/dev/null || true
+
+      - name: Package IPA
+        run: |
+          set -e
+          rm -rf Payload && mkdir -p Payload/HelloLinux.app
+          cp HelloLinux app/Info.plist app/PkgInfo Payload/HelloLinux.app/
+          zip -qry HelloLinux-unsigned.ipa Payload
+          ls -lh HelloLinux-unsigned.ipa
+          unzip -l HelloLinux-unsigned.ipa
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-ios-probe
+          path: |
+            HelloLinux-unsigned.ipa
+            HelloLinux
+            main.o
+          if-no-files-found: warn
