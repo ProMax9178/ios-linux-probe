@@ -1,0 +1,61 @@
+name: linux-swiftui-probe5
+on: workflow_dispatch
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: swift-actions/setup-swift@v2
+        with:
+          swift-version: "6.0"
+
+      - name: Fetch iOS 18.6 SDK
+        run: |
+          set -e
+          curl -fsSL -o sdk.tgz https://github.com/CacheW/TheosWin/releases/download/sdks-v1/iPhoneOS18.6-windows.sdk.tar.gz
+          mkdir -p sdk
+          tar xzf sdk.tgz -C sdk
+          ls sdk
+          SDK=$(find "$PWD/sdk" -maxdepth 2 -name "*.sdk" -type d | head -1)
+          echo "SDK=$SDK"; echo "SDK=$SDK" >> "$GITHUB_ENV"
+          ls "$SDK" | head
+          test -d "$SDK/System/Library/Frameworks/SwiftUI.framework" && echo "SwiftUI OK"
+
+      - name: Prune dispatch
+        run: |
+          RES=$(swiftc -print-target-info | python3 -c "import sys,json; print(json.load(sys.stdin)['paths']['runtimeResourcePath'])")
+          mv "$RES/dispatch" /tmp/dispatch-pruned
+          echo "pruned"; swiftc --version
+
+      - name: Foundation
+        continue-on-error: true
+        run: |
+          printf 'import Foundation\npublic func f() -> String { ProcessInfo.processInfo.operatingSystemVersionString }\n' > f.swift
+          echo "=== Foundation ==="
+          swiftc -target arm64-apple-ios16.0 -sdk "$SDK" -parse-as-library -c f.swift -o f.o 2>&1 | head -25
+          [ -f f.o ] && file f.o || echo NO_OUTPUT
+
+      - name: UIKit
+        continue-on-error: true
+        run: |
+          printf 'import UIKit\npublic func v() -> UIColor { UIColor.red }\n' > u.swift
+          echo "=== UIKit ==="
+          swiftc -target arm64-apple-ios16.0 -sdk "$SDK" -parse-as-library -c u.swift -o u.o 2>&1 | head -25
+          [ -f u.o ] && file u.o || echo NO_OUTPUT
+
+      - name: SwiftUI compile
+        continue-on-error: true
+        run: |
+          echo "=== SwiftUI ==="
+          swiftc -target arm64-apple-ios16.0 -sdk "$SDK" -parse-as-library -c hello.swift -o hello.o 2>&1 | head -30
+          [ -f hello.o ] && file hello.o || echo NO_OUTPUT
+
+      - name: SwiftUI link
+        continue-on-error: true
+        run: |
+          sudo apt-get install -y -qq lld >/dev/null 2>&1 || true
+          echo "=== link ==="
+          swiftc -target arm64-apple-ios16.0 -sdk "$SDK" -parse-as-library -O \
+                 -use-ld=/usr/bin/ld64.lld hello.swift -o ProbeApp 2>&1 | head -40
+          [ -f ProbeApp ] && file ProbeApp && llvm-objdump --macho --dylibs-used ProbeApp | head -20 || echo NO_OUTPUT
