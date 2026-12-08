@@ -1,0 +1,51 @@
+name: linux-swiftui-probe4
+on: workflow_dispatch
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: swift-actions/setup-swift@v2
+        with:
+          swift-version: "6.0"
+      - name: Fetch SDK
+        run: |
+          set -e
+          git clone --filter=blob:none --sparse --depth 1 https://github.com/theos/sdks.git sdk-repo
+          cd sdk-repo && git sparse-checkout set iPhoneOS16.5.sdk
+
+      - name: Prune only dispatch
+        run: |
+          set -e
+          RES=$(swiftc -print-target-info | python3 -c "import sys,json; print(json.load(sys.stdin)['paths']['runtimeResourcePath'])")
+          mkdir -p /tmp/pruned
+          mv "$RES/dispatch" /tmp/pruned/dispatch
+          echo "pruned dispatch"
+          swiftc --version
+
+      - name: Foundation
+        continue-on-error: true
+        run: |
+          SDK="$PWD/sdk-repo/iPhoneOS16.5.sdk"
+          printf 'import Foundation\npublic func f() -> String { ProcessInfo.processInfo.operatingSystemVersionString }\n' > f.swift
+          echo "=== import Foundation ==="
+          swiftc -target arm64-apple-ios16.5 -sdk "$SDK" -parse-as-library -c f.swift -o f.o 2>&1 | head -30
+          [ -f f.o ] && file f.o || echo NO_OUTPUT
+
+      - name: UIKit
+        continue-on-error: true
+        run: |
+          SDK="$PWD/sdk-repo/iPhoneOS16.5.sdk"
+          printf 'import UIKit\npublic func v() -> UIColor { UIColor.red }\n' > u.swift
+          echo "=== import UIKit ==="
+          swiftc -target arm64-apple-ios16.5 -sdk "$SDK" -parse-as-library -c u.swift -o u.o 2>&1 | head -30
+          [ -f u.o ] && file u.o || echo NO_OUTPUT
+
+      - name: SwiftUI
+        continue-on-error: true
+        run: |
+          SDK="$PWD/sdk-repo/iPhoneOS16.5.sdk"
+          echo "=== SwiftUI app ==="
+          swiftc -target arm64-apple-ios16.5 -sdk "$SDK" -parse-as-library -c hello.swift -o hello.o 2>&1 | head -40
+          [ -f hello.o ] && file hello.o || echo NO_OUTPUT
