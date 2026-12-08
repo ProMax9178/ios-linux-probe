@@ -1,0 +1,47 @@
+name: linux-swiftui-probe2
+on: workflow_dispatch
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: swift-actions/setup-swift@v2
+        with:
+          swift-version: "6.0"
+      - name: Fetch SDK
+        run: |
+          set -e
+          git clone --filter=blob:none --sparse --depth 1 https://github.com/theos/sdks.git sdk-repo
+          cd sdk-repo && git sparse-checkout set iPhoneOS16.5.sdk
+
+      - name: Locate + prune resource dir
+        run: |
+          set -e
+          RES=$(swiftc -print-target-info | python3 -c "import sys,json; print(json.load(sys.stdin)['paths']['runtimeResourcePath'])")
+          echo "RES=$RES"
+          ls "$RES" | head -30
+          echo "RES=$RES" >> "$GITHUB_ENV"
+          if [ -d "$RES/dispatch" ]; then mv "$RES/dispatch" "$RES/dispatch.off"; echo "moved dispatch"; fi
+          if [ -d "$RES/Block" ]; then mv "$RES/Block" "$RES/Block.off"; echo "moved Block"; fi
+
+      - name: Compile SwiftUI (after prune)
+        continue-on-error: true
+        run: |
+          SDK="$PWD/sdk-repo/iPhoneOS16.5.sdk"
+          echo "=== attempt: import SwiftUI ==="
+          swiftc -target arm64-apple-ios16.5 -sdk "$SDK" -parse-as-library \
+                 -c hello.swift -o hello.o 2>&1 | head -80
+          if [ -f hello.o ]; then file hello.o; else echo "NO OUTPUT"; fi
+
+      - name: Compile minimal Swift (no UI) for comparison
+        continue-on-error: true
+        run: |
+          SDK="$PWD/sdk-repo/iPhoneOS16.5.sdk"
+          cat > plain.swift <<'EOF'
+          public func add(_ a: Int, _ b: Int) -> Int { a + b }
+          EOF
+          echo "=== attempt: pure Swift no UIKit ==="
+          swiftc -target arm64-apple-ios16.5 -sdk "$SDK" -parse-as-library \
+                 -c plain.swift -o plain.o 2>&1 | head -40
+          if [ -f plain.o ]; then file plain.o; else echo "NO OUTPUT"; fi
