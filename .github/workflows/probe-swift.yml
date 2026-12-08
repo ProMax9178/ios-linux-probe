@@ -1,0 +1,43 @@
+name: linux-swiftui-probe
+on: workflow_dispatch
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: swift-actions/setup-swift@v2
+        with:
+          swift-version: "6.0"
+
+      - name: Swift version
+        run: swiftc --version
+
+      - name: Fetch iOS SDK 16.5 (sparse)
+        run: |
+          set -e
+          git clone --filter=blob:none --sparse --depth 1 https://github.com/theos/sdks.git sdk-repo
+          cd sdk-repo && git sparse-checkout set iPhoneOS16.5.sdk
+          test -d iPhoneOS16.5.sdk/System/Library/Frameworks/SwiftUI.framework && echo "SwiftUI SDK OK"
+          ls iPhoneOS16.5.sdk/System/Library/Frameworks/SwiftUI.framework/Modules/SwiftUI.swiftmodule
+
+      - name: Try compile only
+        continue-on-error: true
+        run: |
+          SDK="$PWD/sdk-repo/iPhoneOS16.5.sdk"
+          echo "--- attempt 1: plain -c ---"
+          swiftc -target arm64-apple-ios16.5 -sdk "$SDK" -parse-as-library \
+                 -c hello.swift -o hello.o 2>&1 | head -60
+          ls -l hello.o 2>/dev/null && file hello.o
+
+      - name: Try full link
+        continue-on-error: true
+        run: |
+          SDK="$PWD/sdk-repo/iPhoneOS16.5.sdk"
+          echo "--- attempt 2: full link with ld64.lld ---"
+          sudo apt-get install -y -qq lld >/dev/null 2>&1 || true
+          swiftc -target arm64-apple-ios16.5 -sdk "$SDK" -parse-as-library \
+                 -use-ld=/usr/bin/ld64.lld \
+                 hello.swift -o ProbeSwift 2>&1 | head -80
+          ls -l ProbeSwift 2>/dev/null && file ProbeSwift && llvm-objdump --macho --dylibs-used ProbeSwift || true
