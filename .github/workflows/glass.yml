@@ -1,0 +1,70 @@
+name: glass-probe
+on: workflow_dispatch
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install clang + lld
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld llvm
+          clang --version | head -1
+
+      - name: Fetch iOS 26.5 SDK
+        run: |
+          set -e
+          curl -fsSL -o sdk.tgz https://github.com/CacheW/TheosWin/releases/download/sdks-v1/iPhoneOS26.5-windows.sdk.tar.gz
+          mkdir -p sdk
+          tar xzf sdk.tgz -C sdk
+          SDK=$(find "$PWD/sdk" -maxdepth 2 -name "*.sdk" -type d | head -1)
+          echo "SDK=$SDK" >> "$GITHUB_ENV"
+          echo "SDK=$SDK"
+          ls "$SDK" | head -8
+          du -sh "$SDK"
+
+      - name: Look for glass APIs
+        run: |
+          set -e
+          H="$SDK/System/Library/Frameworks/UIKit.framework/Headers"
+          echo "== 头文件 =="
+          ls "$H" | grep -i glass || echo "(没有 Glass 头文件)"
+          echo "== tbd 里的类符号 =="
+          grep -o '_OBJC_CLASS_\$_UIGlass[A-Za-z]*' \
+            "$SDK/System/Library/Frameworks/UIKit.framework/UIKit.tbd" | sort -u || echo "(没有)"
+          echo "== tbd 里带 Glass 的符号 =="
+          grep -o '[A-Za-z_]*Glass[A-Za-z_]*' \
+            "$SDK/System/Library/Frameworks/UIKit.framework/UIKit.tbd" | sort -u | head -30 || true
+
+      - name: Dump header
+        run: |
+          f=$(find "$SDK" -name "UIGlassEffect.h" | head -1)
+          echo "file: $f"
+          if [ -n "$f" ]; then cat "$f"; else echo "(未找到 UIGlassEffect.h)"; fi
+
+      - name: Compile test ios26
+        continue-on-error: true
+        run: |
+          printf '%s\n' \
+            '#import <UIKit/UIKit.h>' \
+            '@interface T : NSObject @end' \
+            '@implementation T' \
+            '+ (void)run API_AVAILABLE(ios(26.0)) {' \
+            '  UIGlassEffect *e = [UIGlassEffect effect];' \
+            '  e.interactive = YES;' \
+            '  UIVisualEffectView *v = [[UIVisualEffectView alloc] initWithEffect:e];' \
+            '  (void)v;' \
+            '}' \
+            '@end' > t.m
+          echo "=== 用 iOS 26 SDK 编译 ==="
+          clang -target arm64-apple-ios26.0 -isysroot "$SDK" -fobjc-arc -c t.m -o t.o 2>&1 | head -30
+          [ -f t.o ] && file t.o || echo NO_OUTPUT
+
+      - name: Compile test ios15 minos
+        continue-on-error: true
+        run: |
+          echo "=== 用同一个 SDK，但部署目标 15.0 ==="
+          clang -target arm64-apple-ios15.0 -isysroot "$SDK" -fobjc-arc -c t.m -o t15.o 2>&1 | head -30
+          [ -f t15.o ] && file t15.o || echo NO_OUTPUT
